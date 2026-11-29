@@ -1,0 +1,5 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+line-bot-sdk==3.14.2
+google-genai==1.2.0
+google-cloud-firestore==2.19.0
