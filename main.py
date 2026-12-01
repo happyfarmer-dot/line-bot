@@ -46,6 +46,7 @@ SYSTEM_PROMPT = os.getenv(
         "請使用繁體中文回覆，語氣自然簡潔，適合在手機聊天室閱讀。"
         "請避免使用 Markdown 語法（如 **粗體**、$數學符號$、### 標題），改用純文字、換行或項目符號呈現。"
         "當使用者要求設定、查詢或刪除定時排程訊息時，請主動呼叫對應的排程工具完成任務。"
+        "當使用者要求彙整、整理或查詢某個群組的歷史訊息或回報資料時，請主動呼叫 get_group_messages 工具讀取群組紀錄後再整理回覆。"
     ),
 )
 MAX_HISTORY_TURNS = int(os.getenv("MAX_HISTORY_TURNS", "10"))
@@ -256,6 +257,54 @@ class SessionStorage:
         else:
             doc_ref.set({"last_sent_key": sent_key}, merge=True)
 
+    # --- Group Message Logs ---
+    def log_group_message(self, group_id: str, sender_name: str, text: str) -> None:
+        db = self.get_db()
+        if db is None:
+            return
+        try:
+            now = datetime.now(TAIPEI_TZ)
+            db.collection("line_bot_groups").document(group_id).collection("messages").add(
+                {
+                    "sender": sender_name,
+                    "text": text[:2000],
+                    "time": now.strftime("%Y-%m-%d %H:%M"),
+                    "ts": now.timestamp(),
+                }
+            )
+        except Exception:
+            logger.warning("Failed to log group message", exc_info=True)
+
+    def get_group_messages(self, group_id: str, days: int = 7, limit: int = 200) -> list[dict[str, str]]:
+        db = self.get_db()
+        if db is None:
+            return []
+        try:
+            cutoff = (datetime.now(TAIPEI_TZ) - timedelta(days=max(1, min(days, 60)))).timestamp()
+            docs = (
+                db.collection("line_bot_groups")
+                .document(group_id)
+                .collection("messages")
+                .where("ts", ">=", cutoff)
+                .order_by("ts")
+                .limit(limit)
+                .stream()
+            )
+            results: list[dict[str, str]] = []
+            for doc in docs:
+                d = doc.to_dict() or {}
+                results.append(
+                    {
+                        "time": str(d.get("time", "")),
+                        "sender": str(d.get("sender", "未知成員")),
+                        "text": str(d.get("text", "")),
+                    }
+                )
+            return results
+        except Exception:
+            logger.warning("Failed to query group messages", exc_info=True)
+            return []
+
 
 storage = SessionStorage()
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
@@ -336,7 +385,38 @@ def build_schedule_tools(current_target_id: str, current_target_name: str) -> li
             return {"ok": True, "deleted_id": schedule_id}
         return {"ok": False, "error": f"找不到排程 ID：{schedule_id}"}
 
-    return [create_schedule, list_schedules, delete_schedule]
+    def get_group_messages(target_group_name: str, days: int) -> dict[str, Any]:
+        """讀取指定群組最近幾天的對話紀錄，以便進行彙整或統計。
+
+        Args:
+            target_group_name: 群組名稱（例如「水啦」）。若要查詢目前所在的群組請填 ""。
+            days: 要查詢最近幾天的訊息（例如今天填 1、這週填 7、這個月填 31）。
+        """
+        target_id = current_target_id
+        target_label = current_target_name
+
+        if target_group_name.strip():
+            group = storage.find_group_by_name(target_group_name)
+            if not group:
+                known = [g["group_name"] for g in storage.list_groups() if g.get("group_name")]
+                return {
+                    "ok": False,
+                    "error": f"找不到名為「{target_group_name}」的群組。",
+                    "known_groups": known,
+                }
+            target_id = group["group_id"]
+            target_label = group["group_name"]
+
+        msgs = storage.get_group_messages(target_id, days=int(days))
+        return {
+            "ok": True,
+            "group_name": target_label,
+            "days": int(days),
+            "count": len(msgs),
+            "messages": msgs,
+        }
+
+    return [create_schedule, list_schedules, delete_schedule, get_group_messages]
 
 
 def call_gemini(
@@ -543,6 +623,24 @@ async def line_webhook(
     return {"status": "ok"}
 
 
+_member_name_cache: dict[tuple[str, str], str] = {}
+
+
+def get_group_sender_name(api: MessagingApi, group_id: str, user_id: str) -> str:
+    if not user_id or user_id == "unknown_user":
+        return "群組成員"
+    cache_key = (group_id, user_id)
+    if cache_key in _member_name_cache:
+        return _member_name_cache[cache_key]
+    try:
+        profile = api.get_group_member_profile(group_id, user_id)
+        name = profile.display_name or "群組成員"
+        _member_name_cache[cache_key] = name
+        return name
+    except Exception:
+        return "群組成員"
+
+
 def handle_text_event(
     api: MessagingApi,
     event: MessageEvent,
@@ -553,6 +651,10 @@ def handle_text_event(
     is_group: bool,
 ) -> None:
     if is_group:
+        # Silently log every group text message for future AI summaries
+        sender_name = get_group_sender_name(api, target_id, user_id)
+        storage.log_group_message(target_id, sender_name, event.message.text)
+
         prompt = extract_group_prompt(event.message)
         if prompt is None:
             return
