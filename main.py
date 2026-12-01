@@ -268,11 +268,11 @@ def build_schedule_tools(current_target_id: str, current_target_name: str) -> li
         message: str,
         schedule_type: str,
         hour: int,
-        minute: int = 0,
-        target_group_name: str = "",
-        day_of_month: int = 1,
-        day_of_week: int = 1,
-        run_date: str = "",
+        minute: int,
+        target_group_name: str,
+        day_of_month: int,
+        day_of_week: int,
+        run_date: str,
     ) -> dict[str, Any]:
         """建立一個定時推播排程。
 
@@ -280,11 +280,11 @@ def build_schedule_tools(current_target_id: str, current_target_name: str) -> li
             message: 到點時要發送的完整訊息內容。
             schedule_type: 排程頻率，必須是 'monthly'（每月）、'weekly'（每週）、'daily'（每天）或 'once'（單次）。
             hour: 發送的小時（24小時制，0-23，台灣時間）。
-            minute: 發送的分鐘（0-59）。
-            target_group_name: 目標群組名稱（例如「水啦」）。若留空則發送到目前的聊天室。
-            day_of_month: 當 schedule_type 為 'monthly' 時使用，表示每月幾號（1-31）。
-            day_of_week: 當 schedule_type 為 'weekly' 時使用，1=星期一, ..., 7=星期日。
-            run_date: 當 schedule_type 為 'once' 時使用，格式 YYYY-MM-DD（例如 2026-12-01）。
+            minute: 發送的分鐘（0-59，若整點請填 0）。
+            target_group_name: 目標群組名稱（例如「水啦」）。若要發送到目前聊天室請填 ""。
+            day_of_month: 當 schedule_type 為 'monthly' 時表示每月幾號（1-31），其他類型請填 1。
+            day_of_week: 當 schedule_type 為 'weekly' 時表示星期幾（1=星期一..7=星期日），其他類型請填 1。
+            run_date: 當 schedule_type 為 'once' 時填 YYYY-MM-DD（例如 2026-12-01），其他類型請填 ""。
         """
         target_id = current_target_id
         target_label = current_target_name
